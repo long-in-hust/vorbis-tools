@@ -17,65 +17,70 @@
 #define M_PI       3.14159265358979323846 
 #endif
 
-static int hcf(int arg1, int arg2)
+static int hcf(int first_frequency, int second_frequency)
 {
-    int mult = 1;
+    int common_factor = 1;
 
-    while (~(arg1 | arg2) & 1)
-        arg1 >>= 1, arg2 >>= 1, mult <<= 1;
+    while (~(first_frequency | second_frequency) & 1)
+        first_frequency >>= 1, second_frequency >>= 1, common_factor <<= 1;
 
-    while (arg1 > 0)
+    while (first_frequency > 0)
     {
-        if (~(arg1 & arg2) & 1)
+        if (~(first_frequency & second_frequency) & 1)
         {
-            arg1 >>= (~arg1 & 1);
-            arg2 >>= (~arg2 & 1);
+            first_frequency >>= (~first_frequency & 1);
+            second_frequency >>= (~second_frequency & 1);
         }
-        else if (arg1 < arg2)
-            arg2 = (arg2 - arg1) >> 1;
+        else if (first_frequency < second_frequency)
+            second_frequency = (second_frequency - first_frequency) >> 1;
         else
-            arg1 = (arg1 - arg2) >> 1;
+            first_frequency = (first_frequency - second_frequency) >> 1;
     }
 
-    return arg2 * mult;
+    return second_frequency * common_factor;
 }
 
 
-static void filt_sinc(float *dest, int N, int step, double fc, double gain, int width)
+static void filt_sinc(float *coefficients, int coefficient_count,
+                      int phase_count, double cutoff_frequency,
+                      double amplitude_gain, int taps_per_phase)
 {
-    double s = fc / step;
-    int mid, x;
-    float *endpoint = dest + N,
-        *base = dest,
-        *origdest = dest;
+    double normalized_cutoff = cutoff_frequency / phase_count;
+    int half_length, sample_offset;
+    float *table_end = coefficients + coefficient_count,
+        *phase_start = coefficients,
+        *table_start = coefficients;
 
-    assert(width <= N);
+    assert(taps_per_phase <= coefficient_count);
 
-    if ((N & 1) == 0)
+    if ((coefficient_count & 1) == 0)
     {
-        *dest = 0.0;
-        dest += width;
-        if (dest >= endpoint)
-            dest = ++base;
-        N--;
+        *coefficients = 0.0;
+        coefficients += taps_per_phase;
+        if (coefficients >= table_end)
+            coefficients = ++phase_start;
+        coefficient_count--;
     }
 
-    mid = N / 2;
-    x = -mid;
+    half_length = coefficient_count / 2;
+    sample_offset = -half_length;
 
-    while (N--)
+    while (coefficient_count--)
     {
-        *dest = (x ? sin(x * M_PI * s) / (x * M_PI) * step : fc) * gain;
-        x++;
-        dest += width;
-        if (dest >= endpoint)
-            dest = ++base;
+        *coefficients = (sample_offset
+                         ? sin(sample_offset * M_PI * normalized_cutoff) /
+                           (sample_offset * M_PI) * phase_count
+                         : cutoff_frequency) * amplitude_gain;
+        sample_offset++;
+        coefficients += taps_per_phase;
+        if (coefficients >= table_end)
+            coefficients = ++phase_start;
     }
-    assert(dest == (origdest + width));
+    assert(coefficients == (table_start + taps_per_phase));
 }
 
 
-static double I_zero(double x)
+static double bessel_i0(double value)
 {
     int n = 0;
     double u = 1.0,
@@ -85,7 +90,7 @@ static double I_zero(double x)
     do
     {
         n += 2;
-        t = x / n;
+        t = value / n;
         u *= t * t;
         s += u;
     } while (u > 1e-21 * s);
@@ -94,42 +99,46 @@ static double I_zero(double x)
 }
 
 
-static void win_kaiser(float *dest, int N, double alpha, int width)
+static void win_kaiser(float *coefficients, int coefficient_count,
+                       double beta, int taps_per_phase)
 {
-    double I_alpha, midsq;
-    int x;
-    float *endpoint = dest + N,
-        *base = dest,
-        *origdest = dest;
+    double bessel_beta, midpoint_squared;
+    int sample_offset;
+    float *table_end = coefficients + coefficient_count,
+        *phase_start = coefficients,
+        *table_start = coefficients;
 
-    assert(width <= N);
+    assert(taps_per_phase <= coefficient_count);
 
-    if ((N & 1) == 0)
+    if ((coefficient_count & 1) == 0)
     {
-        *dest = 0.0;
-        dest += width;
-        if (dest >= endpoint)
-            dest = ++base;
-        N--;
+        *coefficients = 0.0;
+        coefficients += taps_per_phase;
+        if (coefficients >= table_end)
+            coefficients = ++phase_start;
+        coefficient_count--;
     }
 
-    x = -(N / 2);
-    midsq = (double)(x - 1) * (double)(x - 1);
-    I_alpha = I_zero(alpha);
+    sample_offset = -(coefficient_count / 2);
+    midpoint_squared = (double)(sample_offset - 1) * (double)(sample_offset - 1);
+    bessel_beta = bessel_i0(beta);
 
-    while (N--)
+    while (coefficient_count--)
     {
-        *dest *= I_zero(alpha * sqrt(1.0 - ((double)x * (double)x) / midsq)) / I_alpha;
-        x++;
-        dest += width;
-        if (dest >= endpoint)
-            dest = ++base;
+        *coefficients *= bessel_i0(beta * sqrt(1.0 -
+                                ((double)sample_offset * (double)sample_offset) /
+                                midpoint_squared)) / bessel_beta;
+        sample_offset++;
+        coefficients += taps_per_phase;
+        if (coefficients >= table_end)
+            coefficients = ++phase_start;
     }
-    assert(dest == (origdest + width));
+    assert(coefficients == (table_start + taps_per_phase));
 }
 
 
-int res_init(res_state *state, int channels, int outfreq, int infreq, res_parameter op1, ...)
+int res_init(res_state *state, int channels, int output_frequency,
+             int input_frequency, res_parameter first_parameter, ...)
 {
     double beta = 16.0,
         cutoff = 0.80,
@@ -140,20 +149,21 @@ int res_init(res_state *state, int channels, int outfreq, int infreq, res_parame
 
     assert(state);
     assert(channels > 0);
-    assert(outfreq > 0);
-    assert(infreq > 0);
+    assert(output_frequency > 0);
+    assert(input_frequency > 0);
     assert(taps > 0);
 
-    if (state == NULL || channels <= 0 || outfreq <= 0 || infreq <= 0 || taps <= 0)
+    if (state == NULL || channels <= 0 || output_frequency <= 0 ||
+        input_frequency <= 0 || taps <= 0)
         return -1;
 
-    if (op1 != RES_END)
+    if (first_parameter != RES_END)
     {
         va_list argp;
-        va_start(argp, op1);
+        va_start(argp, first_parameter);
         do
         {
-            switch (op1)
+            switch (first_parameter)
             {
             case RES_GAIN:
                 gain = va_arg(argp, double);
@@ -177,29 +187,29 @@ int res_init(res_state *state, int channels, int outfreq, int infreq, res_parame
                 assert(0);
                 return -1;
             }
-            op1 = va_arg(argp, res_parameter);
-        } while (op1 != RES_END);
+            first_parameter = va_arg(argp, res_parameter);
+        } while (first_parameter != RES_END);
         va_end(argp);
     }
 
-    factor = hcf(infreq, outfreq);
-    outfreq /= factor;
-    infreq /= factor;
+    factor = hcf(input_frequency, output_frequency);
+    output_frequency /= factor;
+    input_frequency /= factor;
 
     /* adjust to rational values for downsampling */
-    if (outfreq < infreq)
+    if (output_frequency < input_frequency)
     {
         /* push the cutoff frequency down to the output frequency */
-        cutoff = cutoff * outfreq / infreq; 
+        cutoff = cutoff * output_frequency / input_frequency;
 
         /* compensate for the sharper roll-off requirement
          * by using a bigger hammer */
-        taps = taps * infreq/outfreq;
+        taps = taps * input_frequency/output_frequency;
     }
 
-    assert(taps >= ((infreq + outfreq - 1) / outfreq));
+    assert(taps >= ((input_frequency + output_frequency - 1) / output_frequency));
 
-    if ((state->table = calloc(outfreq * taps, sizeof(float))) == NULL)
+    if ((state->table = calloc(output_frequency * taps, sizeof(float))) == NULL)
         return -1;
     if ((state->pool = calloc(channels * taps, sizeof(SAMPLE))) == NULL)
     {
@@ -210,225 +220,257 @@ int res_init(res_state *state, int channels, int outfreq, int infreq, res_parame
 
     state->poolfill = taps / 2 + 1;
     state->channels = channels;
-    state->outfreq = outfreq;
-    state->infreq = infreq;
+    state->outfreq = output_frequency;
+    state->infreq = input_frequency;
     state->taps = taps;
     state->offset = 0;
 
-    filt_sinc(state->table, outfreq * taps, outfreq, cutoff, gain, taps);
-    win_kaiser(state->table, outfreq * taps, beta, taps);
+    filt_sinc(state->table, output_frequency * taps, output_frequency,
+              cutoff, gain, taps);
+    win_kaiser(state->table, output_frequency * taps, beta, taps);
 
     return 0;
 }
 
 
-static SAMPLE sum(float const *scale, int count, SAMPLE const *source, SAMPLE const *trigger, SAMPLE const *reset, int srcstep)
+static SAMPLE sum(float const *coefficients, int tap_count,
+                  SAMPLE const *source_sample, SAMPLE const *wrap_at,
+                  SAMPLE const *wrap_to, int source_step)
 {
-    float total = 0.0;
+    float weighted_sum = 0.0;
 
-    while (count--)
+    while (tap_count--)
     {
-        total += *source * *scale;
+        weighted_sum += *source_sample * *coefficients;
 
-        if (source == trigger)
-            source = reset, srcstep = 1;
-        source -= srcstep;
-        scale++;
+        if (source_sample == wrap_at)
+            source_sample = wrap_to, source_step = 1;
+        source_sample -= source_step;
+        coefficients++;
     }
 
-    return total;
+    return weighted_sum;
 }
 
 
-static int push(res_state const * const state, SAMPLE *pool, int * const poolfill, int * const offset, SAMPLE *dest, int dststep, SAMPLE const *source, int srcstep, size_t srclen)
+static int push(res_state const * const state, SAMPLE *sample_pool,
+                int * const pool_fill, int * const phase_offset,
+                SAMPLE *destination, int destination_step,
+                SAMPLE const *source_sample, int source_step,
+                size_t source_sample_count)
 {
-    SAMPLE    * const destbase = dest,
-        *poolhead = pool + *poolfill,
-        *poolend = pool + state->taps,
-        *newpool = pool;
-    SAMPLE const *refill, *base, *endpoint;
-    int    lencheck;
+    SAMPLE * const destination_start = destination,
+        *pool_write = sample_pool + *pool_fill,
+        *pool_end = sample_pool + state->taps,
+        *pool_rewrite = sample_pool;
+    SAMPLE const *refill_source, *source_start, *source_end;
+    int expected_output_count;
 
 
     assert(state);
-    assert(pool);
-    assert(poolfill);
-    assert(dest);
-    assert(source);
+    assert(sample_pool);
+    assert(pool_fill);
+    assert(phase_offset);
+    assert(destination);
+    assert(source_sample);
 
     assert(state->poolfill != -1);
 
-    lencheck = res_push_check(state, srclen);
+    expected_output_count = res_push_check(state, source_sample_count);
 
     /* fill the pool before diving in */
-    while (poolhead < poolend && srclen > 0)
+    while (pool_write < pool_end && source_sample_count > 0)
     {
-        *poolhead++ = *source;
-        source += srcstep;
-        srclen--;
+        *pool_write++ = *source_sample;
+        source_sample += source_step;
+        source_sample_count--;
     }
 
-    if (srclen <= 0)
+    if (source_sample_count <= 0)
         return 0;
 
-    base = source;
-    endpoint = source + srclen * srcstep;
+    source_start = source_sample;
+    source_end = source_sample + source_sample_count * source_step;
 
-    while (source < endpoint)
+    while (source_sample < source_end)
     {
-        *dest = sum(state->table + *offset * state->taps, state->taps, source, base, poolend, srcstep);
-        dest += dststep;
-        *offset += state->infreq;
-        while (*offset >= state->outfreq)
+        *destination = sum(state->table + *phase_offset * state->taps,
+                           state->taps, source_sample, source_start, pool_end,
+                           source_step);
+        destination += destination_step;
+        *phase_offset += state->infreq;
+        while (*phase_offset >= state->outfreq)
         {
-            *offset -= state->outfreq;
-            source += srcstep;
+            *phase_offset -= state->outfreq;
+            source_sample += source_step;
         }
     }
 
-    assert(dest == (destbase + lencheck * dststep));
+    assert(destination == (destination_start +
+                           expected_output_count * destination_step));
 
-    /* pretend that source has that underrun data we're not going to get */
-    srclen += (source - endpoint) / srcstep;
+    /* Account for samples stepped past the supplied input while finishing
+       the final output sample; those samples are treated as unavailable. */
+    source_sample_count += (source_sample - source_end) / source_step;
 
     /* if we didn't get enough to completely replace the pool, then shift things about a bit */
-    if (srclen < state->taps)
+    if (source_sample_count < state->taps)
     {
-        refill = pool + srclen;
-        while (refill < poolend)
-            *newpool++ = *refill++;
+        refill_source = sample_pool + source_sample_count;
+        while (refill_source < pool_end)
+            *pool_rewrite++ = *refill_source++;
 
-        refill = source - srclen * srcstep;
+        refill_source = source_sample - source_sample_count * source_step;
     }
     else
-        refill = source - state->taps * srcstep;
+        refill_source = source_sample - state->taps * source_step;
 
     /* pull in fresh pool data */
-    while (refill < endpoint)
+    while (refill_source < source_end)
     {
-        *newpool++ = *refill;
-        refill += srcstep;
+        *pool_rewrite++ = *refill_source;
+        refill_source += source_step;
     }
 
-    assert(newpool > pool);
-    assert(newpool <= poolend);
+    assert(pool_rewrite > sample_pool);
+    assert(pool_rewrite <= pool_end);
 
-    *poolfill = newpool - pool;
+    *pool_fill = pool_rewrite - sample_pool;
 
-    return (dest - destbase) / dststep;
+    return (destination - destination_start) / destination_step;
 }
 
 
-int res_push_max_input(res_state const * const state, size_t maxoutput)
+int res_push_max_input(res_state const * const state, size_t max_output_samples)
 {
-    return maxoutput * state->infreq / state->outfreq;
+    return max_output_samples * state->infreq / state->outfreq;
 }
 
 
-int res_push_check(res_state const * const state, size_t srclen)
+int res_push_check(res_state const * const state, size_t source_sample_count)
 {
     if (state->poolfill < state->taps)
-        srclen -= state->taps - state->poolfill;
+        source_sample_count -= state->taps - state->poolfill;
 
-    return (srclen * state->outfreq - state->offset + state->infreq - 1) / state->infreq;
+    return (source_sample_count * state->outfreq - state->offset +
+            state->infreq - 1) / state->infreq;
 }
 
 
-int res_push(res_state *state, SAMPLE **dstlist, SAMPLE const **srclist, size_t srclen)
+int res_push(res_state *state, SAMPLE **destination_channels,
+             SAMPLE const **source_channels, size_t source_sample_count)
 {
-    int result = -1, poolfill = -1, offset = -1, i;
+    int samples_written = -1, pool_fill = -1, phase_offset = -1, channel_index;
 
     assert(state);
-    assert(dstlist);
-    assert(srclist);
+    assert(destination_channels);
+    assert(source_channels);
     assert(state->poolfill >= 0);
 
-    for (i = 0; i < state->channels; i++)
+    for (channel_index = 0; channel_index < state->channels; channel_index++)
     {
-        poolfill = state->poolfill;
-        offset = state->offset;
-        result = push(state, state->pool + i * state->taps, &poolfill, &offset, dstlist[i], 1, srclist[i], 1, srclen);
+        pool_fill = state->poolfill;
+        phase_offset = state->offset;
+        samples_written = push(state, state->pool + channel_index * state->taps,
+                               &pool_fill, &phase_offset,
+                               destination_channels[channel_index], 1,
+                               source_channels[channel_index], 1,
+                               source_sample_count);
     }
-    state->poolfill = poolfill;
-    state->offset = offset;
 
-    return result;
+    state->poolfill = pool_fill;
+    state->offset = phase_offset;
+
+    return samples_written;
 }
 
 
-int res_push_interleaved(res_state *state, SAMPLE *dest, SAMPLE const *source, size_t srclen)
+int res_push_interleaved(res_state *state, SAMPLE *destination,
+                         SAMPLE const *source_samples,
+                         size_t source_sample_count)
 {
-    int result = -1, poolfill = -1, offset = -1, i;
+    int samples_written = -1, pool_fill = -1, phase_offset = -1, channel_index;
 
     assert(state);
-    assert(dest);
-    assert(source);
+    assert(destination);
+    assert(source_samples);
     assert(state->poolfill >= 0);
 
-    for (i = 0; i < state->channels; i++)
+    for (channel_index = 0; channel_index < state->channels; channel_index++)
     {
-        poolfill = state->poolfill;
-        offset = state->offset;
-        result = push(state, state->pool + i * state->taps, &poolfill, &offset, dest + i, state->channels, source + i, state->channels, srclen);
+        pool_fill = state->poolfill;
+        phase_offset = state->offset;
+        samples_written = push(state, state->pool + channel_index * state->taps,
+                               &pool_fill, &phase_offset,
+                               destination + channel_index, state->channels,
+                               source_samples + channel_index, state->channels,
+                               source_sample_count);
     }
-    state->poolfill = poolfill;
-    state->offset = offset;
 
-    return result;
+    state->poolfill = pool_fill;
+    state->offset = phase_offset;
+
+    return samples_written;
 }
 
 
-int res_drain(res_state *state, SAMPLE **dstlist)
+int res_drain(res_state *state, SAMPLE **destination_channels)
 {
     SAMPLE *tail;
-    int result = -1, poolfill = -1, offset = -1, i;
+    int samples_written = -1, pool_fill = -1, phase_offset = -1, channel_index;
 
     assert(state);
-    assert(dstlist);
+    assert(destination_channels);
     assert(state->poolfill >= 0);
 
     if ((tail = calloc(state->taps, sizeof(SAMPLE))) == NULL)
         return -1;
 
-    for (i = 0; i < state->channels; i++)
+    for (channel_index = 0; channel_index < state->channels; channel_index++)
     {
-        poolfill = state->poolfill;
-        offset = state->offset;
-        result = push(state, state->pool + i * state->taps, &poolfill, &offset, dstlist[i], 1, tail, 1, state->taps / 2 - 1);
+        pool_fill = state->poolfill;
+        phase_offset = state->offset;
+        samples_written = push(state, state->pool + channel_index * state->taps,
+                               &pool_fill, &phase_offset,
+                               destination_channels[channel_index], 1,
+                               tail, 1, state->taps / 2 - 1);
     }
 
     free(tail);
 
     state->poolfill = -1;
 
-    return result;
+    return samples_written;
 }
 
 
-int res_drain_interleaved(res_state *state, SAMPLE *dest)
+int res_drain_interleaved(res_state *state, SAMPLE *destination)
 {
     SAMPLE *tail;
-    int result = -1, poolfill = -1, offset = -1, i;
+    int samples_written = -1, pool_fill = -1, phase_offset = -1, channel_index;
 
     assert(state);
-    assert(dest);
+    assert(destination);
     assert(state->poolfill >= 0);
 
     if ((tail = calloc(state->taps, sizeof(SAMPLE))) == NULL)
         return -1;
 
-    for (i = 0; i < state->channels; i++)
+    for (channel_index = 0; channel_index < state->channels; channel_index++)
     {
-        poolfill = state->poolfill;
-        offset = state->offset;
-        result = push(state, state->pool + i * state->taps, &poolfill, &offset, dest + i, state->channels, tail, 1, state->taps / 2 - 1);
+        pool_fill = state->poolfill;
+        phase_offset = state->offset;
+        samples_written = push(state, state->pool + channel_index * state->taps,
+                               &pool_fill, &phase_offset,
+                               destination + channel_index, state->channels,
+                               tail, 1, state->taps / 2 - 1);
     }
 
     free(tail);
 
     state->poolfill = -1;
 
-    return result;
+    return samples_written;
 }
 
 

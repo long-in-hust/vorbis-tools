@@ -42,11 +42,12 @@ typedef enum
     RES_BETA    /* (double)16.0 */
 } res_parameter;
 
-int res_init(res_state *state, int channels, int outfreq, int infreq, res_parameter op1, ...);
+int res_init(res_state *state, int channels, int output_frequency,
+             int input_frequency, res_parameter first_parameter, ...);
 /*
- * Configure *state to manage a data stream with the specified parameters.  The
- * string 'params' is currently unspecified, but will configure the parameters
- * of the filter.
+ * Configure *state to resample the input frequency to the output frequency.
+ * Optional filter settings are supplied as parameter/value pairs terminated
+ * by RES_END.
  *
  * This function allocates memory, and requires that res_clear() be called when
  * the buffer is no longer needed.
@@ -58,37 +59,39 @@ int res_init(res_state *state, int channels, int outfreq, int infreq, res_parame
  */
 
 
-int res_push_max_input(res_state const *state, size_t maxoutput);
+int res_push_max_input(res_state const *state, size_t max_output_samples);
 /*
- *  Returns the maximum number of input elements that may be provided without
- *  risk of flooding an output buffer of size maxoutput.  maxoutput is
- *  specified in counts of elements, NOT in bytes.
+ * Return the maximum number of input samples that may be supplied without
+ * overflowing an output buffer that holds max_output_samples samples.
  */
 
 
-int res_push_check(res_state const *state, size_t srclen);
+int res_push_check(res_state const *state, size_t source_sample_count);
 /*
- * Returns the number of elements that will be returned if the given srclen
- * is used in the next call to res_push().
+ * Return the number of output samples produced by a res_push() call with
+ * source_sample_count input samples.
  */
 
 
-int res_push(res_state *state, SAMPLE **dstlist, SAMPLE const **srclist, size_t srclen);
-int res_push_interleaved(res_state *state, SAMPLE *dest, SAMPLE const *source, size_t srclen);
+int res_push(res_state *state, SAMPLE **destination_channels,
+             SAMPLE const **source_channels, size_t source_sample_count);
+int res_push_interleaved(res_state *state, SAMPLE *destination,
+                         SAMPLE const *source_samples,
+                         size_t source_sample_count);
 /*
- * Pushes srclen samples into the front end of the filter, and returns the
- * number of resulting samples.
+ * Push source_sample_count input samples through the filter and return the
+ * number of output samples produced.
  *
- * res_push(): srclist and dstlist point to lists of pointers, each of which
- * indicates the beginning of a list of samples.
+ * res_push(): source_channels and destination_channels each contain one
+ * sample pointer per channel.
  *
- * res_push_interleaved(): source and dest point to the beginning of a list of
- * interleaved samples.
+ * res_push_interleaved(): source_samples and destination point to interleaved
+ * audio samples.
  */
 
 
-int res_drain(res_state *state, SAMPLE **dstlist);
-int res_drain_interleaved(res_state *state, SAMPLE *dest);
+int res_drain(res_state *state, SAMPLE **destination_channels);
+int res_drain_interleaved(res_state *state, SAMPLE *destination);
 /*
  * Recover the remaining elements by flushing the internal pool with 0 values,
  * and storing the resulting samples.
@@ -104,4 +107,3 @@ void res_clear(res_state *state);
  */
 
 #endif
-

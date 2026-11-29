@@ -250,15 +250,15 @@ permute_channels(char *in, char *out, int len, int channels, int bytespersample)
 static int decode_file(FILE *in, FILE *out, char *infile, char *outfile)
 {
     OggVorbis_File vf;
-    int bs = 0;
-    char buf[8192], outbuf[8192];
-    char *p_outbuf;
-    int buflen = 8192;
-    unsigned int written = 0;
-    int ret;
-    ogg_int64_t length = 0;
-    ogg_int64_t done = 0;
-    int size = 0;
+    int bitstream_section = 0;
+    char pcm_bytes[8192], reordered_pcm_bytes[8192];
+    char *output_bytes;
+    int pcm_buffer_capacity = sizeof(pcm_bytes);
+    unsigned int total_bytes_written = 0;
+    int read_result;
+    ogg_int64_t total_pcm_samples = 0;
+    ogg_int64_t processed_pcm_samples = 0;
+    int output_frame_bytes = 0;
     int seekable = 0;
     int percent = 0;
     int channels;
@@ -286,10 +286,10 @@ static int decode_file(FILE *in, FILE *out, char *infile, char *outfile)
 
         seekable = 1;
         if(chainsallowed)
-            length = ov_pcm_total(&vf, -1);
+            total_pcm_samples = ov_pcm_total(&vf, -1);
         else
-            length = ov_pcm_total(&vf, 0);
-        size = bits/8 * channels;
+            total_pcm_samples = ov_pcm_total(&vf, 0);
+        output_frame_bytes = bits/8 * channels;
         if(!quiet)
             fprintf(stderr, _("Decoding \"%s\" to \"%s\"\n"), 
                     infile?infile:_("standard input"), 
@@ -297,14 +297,15 @@ static int decode_file(FILE *in, FILE *out, char *infile, char *outfile)
     }
 
     if(!raw) {
-        if(write_prelim_header(&vf, out, length)) {
+        if(write_prelim_header(&vf, out, total_pcm_samples)) {
             ov_clear(&vf);
             return 1;
         }
     }
 
-    while((ret = ov_read(&vf, buf, buflen, endian, bits/8, sign, &bs)) != 0) {
-        if(bs != 0) {
+    while((read_result = ov_read(&vf, pcm_bytes, pcm_buffer_capacity,
+                                 endian, bits/8, sign, &bitstream_section)) != 0) {
+        if(bitstream_section != 0) {
             vorbis_info *vi = ov_info(&vf, -1);
             if(channels != vi->channels || samplerate != vi->rate) {
                 fprintf(stderr, _("Logical bitstreams with changing parameters are not supported\n"));
@@ -312,13 +313,13 @@ static int decode_file(FILE *in, FILE *out, char *infile, char *outfile)
             }
         }
 
-        if(ret == OV_HOLE) {
+        if(read_result == OV_HOLE) {
             if(!quiet) {
-                fprintf(stderr, _("WARNING: hole in data (%d)\n"), ret);
+                fprintf(stderr, _("WARNING: hole in data (%d)\n"), read_result);
             }
             continue;
         }
-        else if(ret < 0) {
+        else if(read_result < 0) {
             if(!quiet) {
                 fprintf(stderr, _("=== Vorbis library reported a stream error.\n"));
             }
@@ -328,24 +329,25 @@ static int decode_file(FILE *in, FILE *out, char *infile, char *outfile)
 
         if(channels > 2 && !raw) {
           /* Then permute! */
-          permute_channels(buf, outbuf, ret, channels, bits/8);
-          p_outbuf = outbuf;
+          permute_channels(pcm_bytes, reordered_pcm_bytes, read_result,
+                           channels, bits/8);
+          output_bytes = reordered_pcm_bytes;
         }
         else {
-          p_outbuf = buf;
+          output_bytes = pcm_bytes;
         }
 
-        if(fwrite(p_outbuf, 1, ret, out) != ret) {
+        if(fwrite(output_bytes, 1, read_result, out) != read_result) {
             fprintf(stderr, _("Error writing to file: %s\n"), strerror(errno));
             ov_clear(&vf);
             return 1;
         }
 
-        written += ret;
+        total_bytes_written += read_result;
         if(!quiet && seekable) {
-            done += ret/size;
-            if((double)done/(double)length * 200. > (double)percent) {
-                percent = (int)((double)done/(double)length *200);
+            processed_pcm_samples += read_result/output_frame_bytes;
+            if((double)processed_pcm_samples/(double)total_pcm_samples * 200. > (double)percent) {
+                percent = (int)((double)processed_pcm_samples/(double)total_pcm_samples *200);
                 fprintf(stderr, "\r\t[%5.1f%%]", (double)percent/2.);
             }
         }
@@ -355,7 +357,7 @@ static int decode_file(FILE *in, FILE *out, char *infile, char *outfile)
         fprintf(stderr, "\n");
 
     if(!raw)
-        rewrite_header(out, written); /* We don't care if it fails, too late */
+        rewrite_header(out, total_bytes_written); /* We don't care if it fails, too late */
 
     ov_clear(&vf);
 
