@@ -402,17 +402,17 @@ int oe_encode(oe_enc_opt *opt)
        output stage (but defer actual file output until the main encode loop) */
 
     {
-        ogg_packet header_main;
-        ogg_packet header_comments;
-        ogg_packet header_codebooks;
+        ogg_packet hdr_identification;
+        ogg_packet hdr_comments;
+        ogg_packet hdr_setup;
 
         /* Build the packets */
         vorbis_analysis_headerout(&vd,opt->comments,
-                &header_main,&header_comments,&header_codebooks);
+                &hdr_identification,&hdr_comments,&hdr_setup);
 
         /* And stream them out */
         /* output the vorbis bos first, then the kate bos, then the fisbone packets */
-        ogg_stream_packetin(&os,&header_main);
+        ogg_stream_packetin(&os,&hdr_identification);
         while((result = ogg_stream_flush(&os, &og)))
         {
             if(!result) break;
@@ -467,8 +467,8 @@ int oe_encode(oe_enc_opt *opt)
         }
 
         /* write the next Vorbis headers */
-        ogg_stream_packetin(&os,&header_comments);
-        ogg_stream_packetin(&os,&header_codebooks);
+        ogg_stream_packetin(&os,&hdr_comments);
+        ogg_stream_packetin(&os,&hdr_setup);
 
         while((result = ogg_stream_flush(&os, &og)))
         {
